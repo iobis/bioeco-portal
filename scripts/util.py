@@ -58,7 +58,7 @@ OBIS_FIELD_MAPPINGS = {
     "has_obis_data": {"type": "boolean"},
     "obis_dataset_count": {"type": "integer"},
 }
-OBIS_DATASET_API = "https://api.obis.org/dataset"
+OBIS_DATASET_TAGS_API = "https://api.obis.org/dataset/tags"
 
 def obis_identifier_tags(identifiers: list | None) -> list[str]:
     """HTTP(S) identifier values OBIS can match as dataset tags (sorted, unique)."""
@@ -73,59 +73,29 @@ def obis_identifier_tags(identifiers: list | None) -> list[str]:
     return sorted(tags)
 
 
-# Tags per OBIS request; keeps the URL short. Today all identifiers fit in one.
-_OBIS_TAGS_PER_REQUEST = 50
-_OBIS_PAGE_SIZE = 10000
+def fetch_obis_tag_counts() -> dict[str, int] | None:
+    """Number of OBIS datasets for every tag, from a single request.
 
-
-def fetch_obis_datasets_by_tag(tags: list[str]) -> dict[str, set[str]] | None:
-    """OBIS dataset ids for each tag, from as few requests as possible.
-
-    The OBIS API ORs comma-separated tags, so one request returns every dataset
-    tagged with any programme identifier; datasets are matched back to tags
-    locally. Returns None if OBIS is unreachable, so callers can leave the OBIS
-    fields off instead of marking every programme as having no data.
+    The response holds only tags in use (not dataset records), so it stays small
+    however many datasets get tagged. Returns None if OBIS is unreachable, so
+    callers can leave the OBIS fields off instead of marking every programme as
+    having no data.
     """
-    import urllib.parse
     import urllib.request
 
-    wanted = sorted(set(tags))
-    by_tag: dict[str, set[str]] = {tag: set() for tag in wanted}
-    for start in range(0, len(wanted), _OBIS_TAGS_PER_REQUEST):
-        chunk = wanted[start : start + _OBIS_TAGS_PER_REQUEST]
-        query = urllib.parse.urlencode({"tags": ",".join(chunk), "size": _OBIS_PAGE_SIZE})
-        try:
-            with urllib.request.urlopen(f"{OBIS_DATASET_API}?{query}", timeout=120) as resp:
-                body = json.load(resp)
-        except Exception as e:
-            log_colored("WARN", "OBIS", f"OBIS dataset lookup failed: {e}")
-            return None
-        results = body.get("results") or []
-        if int(body.get("total") or 0) > len(results):
-            log_colored(
-                "WARN",
-                "OBIS",
-                f"OBIS returned {len(results)} of {body.get('total')} datasets; counts may be low",
-            )
-        for dataset in results:
-            for tag in dataset.get("tags") or []:
-                if tag in by_tag:
-                    by_tag[tag].add(dataset["id"])
-    linked = sum(1 for ids in by_tag.values() if ids)
-    log_colored("OK", "OBIS", f"{linked} of {len(wanted)} identifiers have OBIS datasets")
-    return by_tag
-
-
-def _binding_identifier_tags(binding: dict) -> list[str]:
-    """``obis_identifier_tags`` for a raw binding (identifiers still a JSON string)."""
-    raw = (binding.get("identifiers") or {}).get("value")
-    if not raw:
-        return []
     try:
-        parsed = json.loads(raw)
-    except (TypeError, ValueError):
-        return []
-    return obis_identifier_tags(parsed if isinstance(parsed, list) else None)
+        with urllib.request.urlopen(OBIS_DATASET_TAGS_API, timeout=60) as resp:
+            body = json.load(resp)
+        counts = {
+            str(row["tag"]): int(row.get("datasets") or 0)
+            for row in body.get("results") or []
+            if row.get("tag")
+        }
+    except Exception as e:
+        log_colored("WARN", "OBIS", f"OBIS dataset tag lookup failed: {e}")
+        return None
+    log_colored("OK", "OBIS", f"{len(counts)} dataset tags in use in OBIS")
+    return counts
 
 
 def ensure_indices(client, clear_indexes: bool = False):
@@ -1115,9 +1085,8 @@ def index_project_bindings(
     }
     active_project_ids: set[str] = set()
 
-    # One OBIS request for every programme identifier, up front.
-    all_obis_tags = {tag for b in results_bindings for tag in _binding_identifier_tags(b)}
-    obis_by_tag = fetch_obis_datasets_by_tag(sorted(all_obis_tags)) if all_obis_tags else {}
+    # One OBIS request per run: dataset counts for every tag in OBIS
+    obis_tag_counts = fetch_obis_tag_counts()
 
     for i, result in enumerate(results["results"]["bindings"]):
         project = {k: v["value"] for k, v in result.items()}
@@ -1351,15 +1320,16 @@ def index_project_bindings(
         # OBIS datasets linked through the programme's identifiers. A failed
         # lookup leaves the fields off rather than marking the programme as
         # having no OBIS data.
-        if obis_by_tag is None:
+        if obis_tag_counts is None:
             stats["projects_obis_unchecked"] += 1
         else:
-            dataset_ids: set[str] = set()
-            for tag in obis_identifier_tags(project.get("identifiers")):
-                dataset_ids |= obis_by_tag.get(tag, set())
-            project["obis_dataset_count"] = len(dataset_ids)
-            project["has_obis_data"] = bool(dataset_ids)
-            if dataset_ids:
+            dataset_count = sum(
+                obis_tag_counts.get(tag, 0)
+                for tag in obis_identifier_tags(project.get("identifiers"))
+            )
+            project["obis_dataset_count"] = dataset_count
+            project["has_obis_data"] = dataset_count > 0
+            if dataset_count:
                 stats["projects_with_obis_data"] += 1
 
         indexed_ok = False
