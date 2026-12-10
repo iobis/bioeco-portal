@@ -202,6 +202,7 @@ interface MapProps {
   onReadinessChange?: (selection: ReadinessSelection) => void
   /** Only programmes with linked OBIS datasets (filters the programme tiles). */
   obisOnly?: boolean
+  onObisOnlyChange?: (obisOnly: boolean) => void
   mapLayer?: MapLayerMode
   onMapLayerChange?: (layer: MapLayerMode) => void
   colorScheme?: ColorSchemeId
@@ -230,6 +231,7 @@ export function Map({
   selectedReadiness = EMPTY_READINESS_SELECTION,
   onReadinessChange,
   obisOnly = false,
+  onObisOnlyChange,
   mapLayer = 'programmes',
   onMapLayerChange,
   colorScheme = 'hawaii',
@@ -934,6 +936,21 @@ export function Map({
             ))}
           </div>
         </div>
+        {!isDataLayer && onObisOnlyChange && (
+          <div className="map-filter-section" data-tour="programme-filters">
+            <label
+              className="map-eov-toggle"
+              title="Programmes with datasets in OBIS tagged with one of the programme's identifiers"
+            >
+              <input
+                type="checkbox"
+                checked={obisOnly}
+                onChange={(e) => onObisOnlyChange(e.target.checked)}
+              />
+              <span>Only programmes with OBIS data</span>
+            </label>
+          </div>
+        )}
         {isDataLayer && obisProgrammeFilter ? (
           <div className="map-filter-section">
             <button

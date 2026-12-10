@@ -824,10 +824,6 @@ a.project-card-link {
   padding: 0 2px;
 }
 
-.panel-obis-toggle {
-  color: var(--muted);
-}
-
 .panel-list-count {
   margin-left: auto;
   font-size: 12px;
